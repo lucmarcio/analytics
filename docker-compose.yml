@@ -1,0 +1,159 @@
+# Stack completa para o server3.
+#
+# Obrigatórios: plausible (app), plausible_db (Postgres), plausible_events_db (ClickHouse).
+# Opcionais (profiles):
+#   --profile s3     -> MinIO (exports/imports de dados via S3)
+#   --profile shots  -> Browserless (screenshots/relatórios)
+#   --profile mail   -> Mailpit (SMTP de teste; em produção use um SMTP real)
+#
+# Uso:
+#   cp .env.example .env   # preencher os segredos (ver comentários no arquivo)
+#   docker compose up -d --build
+#   docker compose --profile s3 --profile shots up -d
+#
+# Versões de Postgres/ClickHouse espelham as usadas em produção (ver Makefile).
+
+name: plausible
+
+services:
+  plausible_db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    volumes:
+      # Postgres 18+ espera o mount em /var/lib/postgresql (não mais em .../data)
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  plausible_events_db:
+    image: clickhouse/clickhouse-server:25.11.5.8-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+    volumes:
+      - event-data:/var/lib/clickhouse
+      - event-logs:/var/log/clickhouse-server
+      - ./docker/clickhouse/logs.xml:/etc/clickhouse-server/config.d/logs.xml:ro
+      - ./docker/clickhouse/ipv4-only.xml:/etc/clickhouse-server/config.d/ipv4-only.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  plausible:
+    build:
+      context: .
+      args:
+        MIX_ENV: ce
+    image: plausible-analytics:local
+    restart: unless-stopped
+    # Cria o banco, roda as migrations (Postgres + ClickHouse) e sobe o app.
+    command: sh -c "/entrypoint.sh db createdb && /entrypoint.sh db migrate && /entrypoint.sh run"
+    depends_on:
+      plausible_db:
+        condition: service_healthy
+      plausible_events_db:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-8000}:8000"
+    environment:
+      BASE_URL: ${BASE_URL:?defina BASE_URL no .env}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?defina SECRET_KEY_BASE no .env}
+      TOTP_VAULT_KEY: ${TOTP_VAULT_KEY:?defina TOTP_VAULT_KEY no .env}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@plausible_db:5432/plausible_db
+      CLICKHOUSE_DATABASE_URL: http://plausible_events_db:8123/plausible_events_db
+      DISABLE_REGISTRATION: ${DISABLE_REGISTRATION:-invite_only}
+      ENABLE_EMAIL_VERIFICATION: ${ENABLE_EMAIL_VERIFICATION:-false}
+      # SMTP (vazio = usa o adapter padrão; preencha para enviar e-mail de verdade)
+      MAILER_EMAIL: ${MAILER_EMAIL:-}
+      SMTP_HOST_ADDR: ${SMTP_HOST_ADDR:-}
+      SMTP_HOST_PORT: ${SMTP_HOST_PORT:-587}
+      SMTP_USER_NAME: ${SMTP_USER_NAME:-}
+      SMTP_USER_PWD: ${SMTP_USER_PWD:-}
+      SMTP_HOST_SSL_ENABLED: ${SMTP_HOST_SSL_ENABLED:-false}
+      # S3 (só vale com --profile s3 ou S3 externo)
+      S3_DISABLED: ${S3_DISABLED:-true}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:10000}
+      S3_EXPORTS_BUCKET: ${S3_EXPORTS_BUCKET:-exports}
+      S3_IMPORTS_BUCKET: ${S3_IMPORTS_BUCKET:-imports}
+      # Browserless (só vale com --profile shots ou instância externa)
+      BROWSERLESS_ENDPOINT: ${BROWSERLESS_ENDPOINT:-http://browserless:3000}
+      BROWSERLESS_TOKEN: ${BROWSERLESS_TOKEN:-dummy_token}
+    volumes:
+      - plausible-data:/var/lib/plausible
+    networks: [internal]
+
+  # ---------- opcionais ----------
+
+  minio:
+    profiles: [s3]
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    restart: unless-stopped
+    command: server /data --address ":10000" --console-address ":10001"
+    environment:
+      # Obrigatórios ao usar --profile s3 (o MinIO não sobe com senha vazia).
+      # Não usar `:?` aqui: ele quebraria o compose mesmo com o profile desligado.
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - minio-data:/data
+    ports:
+      - "127.0.0.1:10001:10001" # console, só local ao server3
+    networks: [internal]
+
+  minio-init:
+    profiles: [s3]
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    depends_on: [minio]
+    restart: "no"
+    entrypoint: >
+      sh -c "until mc alias set local http://minio:10000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD; do sleep 1; done;
+      mc mb --ignore-existing local/${S3_EXPORTS_BUCKET:-exports} &&
+      mc ilm add --expiry-days 7 local/${S3_EXPORTS_BUCKET:-exports} || true;
+      mc mb --ignore-existing local/${S3_IMPORTS_BUCKET:-imports} &&
+      mc ilm add --expiry-days 7 local/${S3_IMPORTS_BUCKET:-imports} || true"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY}
+    networks: [internal]
+
+  browserless:
+    profiles: [shots]
+    image: ghcr.io/browserless/chromium
+    restart: unless-stopped
+    environment:
+      TOKEN: ${BROWSERLESS_TOKEN:-dummy_token}
+    networks: [internal]
+
+  mailpit:
+    profiles: [mail]
+    image: axllent/mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025" # UI web, só local ao server3
+    networks: [internal]
+
+volumes:
+  db-data:
+  event-data:
+  event-logs:
+  plausible-data:
+  minio-data:
+
+networks:
+  internal:

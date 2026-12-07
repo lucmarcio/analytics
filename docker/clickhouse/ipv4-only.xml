@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- Evita falha de bind quando o host/container não tem IPv6 -->
+    <listen_host>0.0.0.0</listen_host>
+</clickhouse>
