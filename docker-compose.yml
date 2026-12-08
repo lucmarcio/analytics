@@ -67,7 +67,9 @@ services:
       plausible_events_db:
         condition: service_healthy
     ports:
-      - "${HTTP_PORT:-8000}:8000"
+      # Só local: o nginx do host faz o TLS. Publicar em 0.0.0.0 expõe a porta na internet,
+      # porque o Docker contorna o ufw.
+      - "127.0.0.1:${HTTP_PORT:-8000}:8000"
     environment:
       BASE_URL: ${BASE_URL:?defina BASE_URL no .env}
       SECRET_KEY_BASE: ${SECRET_KEY_BASE:?defina SECRET_KEY_BASE no .env}

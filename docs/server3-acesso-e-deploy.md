@@ -84,8 +84,13 @@ qualquer outra menção a `.env` no comando continua barrada (testado: `cat .env
 Não camufle o padrão (`.e[n]v`): o classificador de permissões trata isso como contorno e nega.
 O prefixo `CREDENTIAL_READ_OK=1` dentro do comando não funciona; só vale no ambiente do Claude Code.
 
-## Pendências (2026-12-07)
+## Estado do deploy (2026-12-08)
 
-- A cópia para `/var/www/analytics` ainda não foi feita (aguardando a permissão do rsync).
-- Faltam o domínio final (`BASE_URL`) e o vhost do nginx/certbot.
-- Stack nunca foi subida: só `docker compose config` foi validado, o build e as migrations não.
+- Publicado em https://analytics.sobdemanda.net. DNS: CNAME para `server3.sobdemanda.net`.
+- Vhost `/etc/nginx/sites-available/110-analytics.sobdemanda.net` (numeração segue os outros: 070 n8n, 080 wa,
+  100 sign). Certificado Let's Encrypt emitido com `certbot --nginx` **sem e-mail de contato** (vence em 2027-03-08,
+  renovação automática); adicione um e-mail com `sudo certbot update_account` se quiser avisos.
+- **`luciano` não está no grupo `docker`**: use `sudo docker compose ...` no servidor (sem sudo dá
+  `permission denied` no socket). O arquivo de variáveis do app está em `/var/www/analytics`, permissão 600, com
+  segredos gerados lá; não foi copiado para a máquina local nem versionado.
+- Para atualizar o código: rsync (comando acima) + `sudo docker compose up -d --build`.
