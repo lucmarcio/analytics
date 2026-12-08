@@ -47,8 +47,19 @@ Verificado em 2026-12-08, após a primeira execução manual: o script sai com c
 59 entradas `TABLE DATA` no `pg_restore -l`; o `.tar` do ClickHouse tem 23 tabelas (`.sql`) e todos os `.native.gz`
 passam em `gzip -t`.
 
-**Não foi testada uma restauração completa** (os comandos acima não foram executados). Faça um teste de
-restauração antes de depender do backup.
+**Restauração testada em 2026-12-08**, em containers descartáveis (`--network none`), sem tocar na stack real:
+- Postgres: `pg_restore --no-owner` do dump recriou o banco com 1 usuário e 251 migrações, iguais à origem.
+- ClickHouse: as 23 tabelas foram recriadas e `schema_migrations` voltou com 57 linhas, igual à origem.
+- **Limite do teste:** `events` e `sessions` estavam vazias na origem (sem site cadastrado), então a restauração de
+  dados reais de eventos **não foi provada**. Repita o teste depois que houver tráfego. Os erros
+  `NO_DATA_TO_INSERT` ao carregar tabelas vazias são esperados.
+
+Armadilhas ao testar (do teste, não do backup):
+- Após `docker run postgres`, o `pg_isready` responde durante o servidor temporário de inicialização, que depois
+  reinicia: o `createdb` logo em seguida falha com "database system is shutting down". Espere um `select 1` real.
+- O tar do ClickHouse extraído com `sudo` fica de root com modo 700; faça o laço de restauração inteiro como root
+  (`sudo bash -s` com o script por stdin), senão `ls` não lista nada e o teste "passa" sem restaurar nada.
+- Dentro de `ssh '...'` com aspas simples, `\x27` não vira aspa; mande o script por stdin.
 
 ## Limites
 

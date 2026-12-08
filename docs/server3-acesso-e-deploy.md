@@ -84,6 +84,20 @@ qualquer outra menção a `.env` no comando continua barrada (testado: `cat .env
 Não camufle o padrão (`.e[n]v`): o classificador de permissões trata isso como contorno e nega.
 O prefixo `CREDENTIAL_READ_OK=1` dentro do comando não funciona; só vale no ambiente do Claude Code.
 
+## Rotinas do servidor (cron.d, 2026-12-08)
+
+Cada app tem backup próprio em `/var/backups/<app>` e log em `/var/log/<app>-backup.log`:
+n8n 03:00, posta 03:10, opensign 03:20, analytics 03:30 (ver [backup-analytics.md](backup-analytics.md)).
+
+**Atualizar o n8n** (compose em `/var/www/n8n`, imagem fixada por tag): já existe `/usr/local/bin/n8n-update.sh`.
+- Sem argumento só verifica e avisa; o cron de domingo 04:00 roda assim (nunca aplica sozinho).
+- `sudo n8n-update.sh --apply`: backup do SQLite (cerca de 2,5 min com 4 GB), `docker pull`, troca a tag no compose
+  (guarda `docker-compose.yml.bak-<versão antiga>`), sobe e espera `healthy`. Se falhar, volta o compose e **restaura o
+  banco do backup** sozinho. Só atualiza dentro da série 2.x (`MAJOR=2`).
+- Em 2026-12-08: 2.49.4 -> 2.50.8, saudável em cerca de 5 min no total, n8n fora do ar uns 20 s na troca. As
+  migrations do banco rodam na subida; por isso o backup antes é obrigatório e o rollback restaura o banco, não só a tag.
+- Não valida workflows: abra o editor depois e confira os ativos.
+
 ## Estado do deploy (2026-12-08)
 
 - Publicado em https://analytics.sobdemanda.net. DNS: CNAME para `server3.sobdemanda.net`.
